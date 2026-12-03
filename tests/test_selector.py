@@ -1,3 +1,49 @@
+"""Tests for workflow architecture selection and illustrative cost/latency estimation."""
+
+import pytest
+from pydantic import ValidationError
+
+from fde_03_2.schemas import ArchitectureDecision, WorkflowProfile
+from fde_03_2.selector import (
+    estimate_run_cost_usd,
+    estimate_run_latency_ms,
+    recommend_architecture,
+)
+
+
+def test_prefers_deterministic_pipeline_when_steps_are_known() -> None:
+    profile = WorkflowProfile(
+        workflow_name="  shipment_status_lookup  ",
+        steps_known_in_advance=True,
+        has_fixed_categories=False,
+        requires_dynamic_exploration=False,
+        max_budget_usd_per_run=0.10,
+        max_latency_ms=1000.0,
+    )
+    decision = recommend_architecture(profile)
+    assert decision.workflow_name == "shipment_status_lookup"
+    assert decision.recommended == "deterministic_pipeline"
+    assert decision.feasible is True
+    assert decision.estimated_cost_usd == 0.0005
+    assert decision.estimated_latency_ms == 120.0
+
+
+def test_prefers_classifier_plus_template_for_fixed_categories() -> None:
+    profile = WorkflowProfile(
+        workflow_name="ticket_ack_router",
+        steps_known_in_advance=False,
+        has_fixed_categories=True,
+        requires_dynamic_exploration=False,
+        max_budget_usd_per_run=0.10,
+        max_latency_ms=1500.0,
+    )
+    decision = recommend_architecture(profile)
+    assert decision.recommended == "classifier_plus_template"
+    assert decision.feasible is True
+    assert decision.estimated_cost_usd == 0.002
+    assert decision.estimated_latency_ms == 350.0
+
+
 def test_evaluates_lower_step_bounded_graph_fallback_and_downgrades() -> None:
     # 4-step bounded graph costs 0.048 and takes 2150 ms; 2-step bounded graph costs 0.024 and takes 1650 ms.
     profile = WorkflowProfile(
@@ -31,3 +77,80 @@ def test_downgrades_when_preferred_exceeds_latency_or_budget() -> None:
     assert decision.feasible is True
     assert decision.estimated_cost_usd <= profile.max_budget_usd_per_run
     assert decision.estimated_latency_ms <= profile.max_latency_ms
+
+
+def test_returns_infeasible_on_budget_latency_or_unapproved_irreversible_write() -> None:
+    tiny_budget = WorkflowProfile(
+        workflow_name="impossible_budget",
+        steps_known_in_advance=True,
+        has_fixed_categories=False,
+        requires_dynamic_exploration=False,
+        max_budget_usd_per_run=0.0001,
+        max_latency_ms=1000.0,
+    )
+    b_decision = recommend_architecture(tiny_budget)
+    assert b_decision.recommended == "infeasible"
+    assert b_decision.feasible is False
+
+    tight_sla = WorkflowProfile(
+        workflow_name="impossible_sla",
+        steps_known_in_advance=True,
+        has_fixed_categories=False,
+        requires_dynamic_exploration=False,
+        max_budget_usd_per_run=1.0,
+        max_latency_ms=50.0,
+    )
+    s_decision = recommend_architecture(tight_sla)
+    assert s_decision.recommended == "infeasible"
+    assert s_decision.feasible is False
+
+    unapproved_irreversible = WorkflowProfile(
+        workflow_name="wire_transfer_release",
+        steps_known_in_advance=False,
+        has_fixed_categories=False,
+        requires_dynamic_exploration=True,
+        has_external_side_effects=True,
+        reversible_side_effects=False,
+        has_approval_checkpoint=False,
+        max_budget_usd_per_run=1.0,
+        max_latency_ms=10000.0,
+    )
+    w_decision = recommend_architecture(unapproved_irreversible)
+    assert w_decision.recommended == "infeasible"
+    assert w_decision.feasible is False
+
+
+def test_strict_step_and_multiplier_validation_and_decision_model() -> None:
+    for bad_steps in (True, False, 1.5, 0, -2, 1001):
+        with pytest.raises(ValueError, match="expected_steps"):
+            estimate_run_cost_usd("deterministic_pipeline", expected_steps=bad_steps)  # type: ignore[arg-type]
+
+    for bad_mult in (True, False, "1.5", 0.0, -1.0, float("nan"), float("inf"), 101.0):
+        with pytest.raises(ValueError, match="side_effect_guard_multiplier"):
+            estimate_run_latency_ms(
+                "deterministic_pipeline",
+                side_effect_guard_multiplier=bad_mult,  # type: ignore[arg-type]
+            )
+
+    decision = ArchitectureDecision(
+        workflow_name="test_wf",
+        recommended="deterministic_pipeline",
+        feasible=True,
+        estimated_cost_usd=0.0005,
+        estimated_latency_ms=120.0,
+        reasons=["Reason A", "Reason A"],
+        trade_offs=["Trade-off A", "Trade-off A"],
+    )
+    assert decision.reasons == ["Reason A"]
+    assert decision.trade_offs == ["Trade-off A"]
+
+    with pytest.raises(ValidationError):
+        ArchitectureDecision(
+            workflow_name="test_wf",
+            recommended="infeasible",
+            feasible=True,
+            estimated_cost_usd=0.0,
+            estimated_latency_ms=0.0,
+            reasons=["Reason A"],
+            trade_offs=["Trade-off A"],
+        )
