@@ -51,6 +51,7 @@ class WorkflowProfile(BaseModel):
     steps_known_in_advance: bool
     has_fixed_categories: bool
     requires_dynamic_exploration: bool
+    has_bounded_state_space: bool = False
     has_external_side_effects: bool = False
     reversible_side_effects: bool = True
     has_approval_checkpoint: bool = False
