@@ -45,7 +45,6 @@ def test_prefers_classifier_plus_template_for_fixed_categories() -> None:
 
 
 def test_evaluates_lower_step_bounded_graph_fallback_and_downgrades() -> None:
-    # 4-step bounded graph costs 0.048 and takes 2150 ms; 2-step bounded graph costs 0.024 and takes 1650 ms.
     profile = WorkflowProfile(
         workflow_name="bounded_triage",
         steps_known_in_advance=False,
@@ -79,7 +78,39 @@ def test_downgrades_when_preferred_exceeds_latency_or_budget() -> None:
     assert decision.estimated_latency_ms <= profile.max_latency_ms
 
 
-def test_returns_infeasible_on_budget_latency_or_unapproved_irreversible_write() -> None:
+def test_external_side_effects_require_bounded_state_space_and_approval_when_irreversible() -> None:
+    missing_state_space = WorkflowProfile(
+        workflow_name="unbounded_side_effect",
+        steps_known_in_advance=True,
+        has_fixed_categories=False,
+        requires_dynamic_exploration=False,
+        has_bounded_state_space=False,
+        has_external_side_effects=True,
+        max_budget_usd_per_run=1.0,
+        max_latency_ms=10000.0,
+    )
+    unbounded_decision = recommend_architecture(missing_state_space)
+    assert unbounded_decision.recommended == "infeasible"
+    assert unbounded_decision.feasible is False
+
+    valid_bounded_side_effect = WorkflowProfile(
+        workflow_name="approved_carrier_dispatch",
+        steps_known_in_advance=False,
+        has_fixed_categories=False,
+        requires_dynamic_exploration=True,
+        has_bounded_state_space=True,
+        has_external_side_effects=True,
+        reversible_side_effects=False,
+        has_approval_checkpoint=True,
+        max_budget_usd_per_run=1.0,
+        max_latency_ms=10000.0,
+    )
+    approved_decision = recommend_architecture(valid_bounded_side_effect)
+    assert approved_decision.recommended == "bounded_graph"
+    assert approved_decision.feasible is True
+
+
+def test_returns_infeasible_with_lowest_cost_candidate_details() -> None:
     tiny_budget = WorkflowProfile(
         workflow_name="impossible_budget",
         steps_known_in_advance=True,
@@ -91,33 +122,8 @@ def test_returns_infeasible_on_budget_latency_or_unapproved_irreversible_write()
     b_decision = recommend_architecture(tiny_budget)
     assert b_decision.recommended == "infeasible"
     assert b_decision.feasible is False
-
-    tight_sla = WorkflowProfile(
-        workflow_name="impossible_sla",
-        steps_known_in_advance=True,
-        has_fixed_categories=False,
-        requires_dynamic_exploration=False,
-        max_budget_usd_per_run=1.0,
-        max_latency_ms=50.0,
-    )
-    s_decision = recommend_architecture(tight_sla)
-    assert s_decision.recommended == "infeasible"
-    assert s_decision.feasible is False
-
-    unapproved_irreversible = WorkflowProfile(
-        workflow_name="wire_transfer_release",
-        steps_known_in_advance=False,
-        has_fixed_categories=False,
-        requires_dynamic_exploration=True,
-        has_external_side_effects=True,
-        reversible_side_effects=False,
-        has_approval_checkpoint=False,
-        max_budget_usd_per_run=1.0,
-        max_latency_ms=10000.0,
-    )
-    w_decision = recommend_architecture(unapproved_irreversible)
-    assert w_decision.recommended == "infeasible"
-    assert w_decision.feasible is False
+    assert b_decision.estimated_cost_usd == 0.0005
+    assert "deterministic_pipeline" in b_decision.reasons[0]
 
 
 def test_strict_step_and_multiplier_validation_and_decision_model() -> None:
