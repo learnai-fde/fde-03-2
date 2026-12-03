@@ -34,6 +34,8 @@ _OPTION_BASE_LATENCY_MS: dict[CandidateOption, float] = {
     "open_ended_agent": 4200.0,
 }
 
+# Illustrative teaching assumption: 1.25x (25% increase) when external side effects are present.
+_ILLUSTRATIVE_SIDE_EFFECT_MULTIPLIER = 1.25
 _MAX_REASONABLE_MULTIPLIER = 100.0
 _MAX_EXPECTED_STEPS = 1000
 
@@ -176,7 +178,7 @@ def recommend_architecture(profile: WorkflowProfile) -> ArchitectureDecision:
         reasons.append("Irreversible side effects are guarded by a declared approval checkpoint")
         trade_offs.append("Human approval step adds latency before external side effects complete")
 
-    multiplier = 1.25 if profile.has_external_side_effects else 1.0
+    multiplier = _ILLUSTRATIVE_SIDE_EFFECT_MULTIPLIER if profile.has_external_side_effects else 1.0
     fallback_order: list[tuple[CandidateOption, int]] = [
         (
             preferred,
