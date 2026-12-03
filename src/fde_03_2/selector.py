@@ -7,7 +7,6 @@ from typing import Literal
 
 from fde_03_2.schemas import (
     ArchitectureDecision,
-    ArchitectureOption,
     WorkflowProfile,
     _require_finite_non_negative,
 )
