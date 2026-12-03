@@ -277,7 +277,7 @@ def recommend_architecture(profile: WorkflowProfile) -> ArchitectureDecision:
                 trade_offs=trade_offs,
             )
 
-    cheapest_opt, cheapest_steps, min_latency = min(
+    cheapest_opt, cheapest_steps, cheapest_latency_ms = min(
         ((opt, steps, lat) for opt, steps, _, lat in evaluated),
         key=lambda item: (
             estimate_run_cost_usd(
@@ -298,9 +298,9 @@ def recommend_architecture(profile: WorkflowProfile) -> ArchitectureDecision:
         recommended="infeasible",
         feasible=False,
         estimated_cost_usd=min_cost,
-        estimated_latency_ms=min_latency,
+        estimated_latency_ms=cheapest_latency_ms,
         reasons=[
-            f"No eligible architecture meets budget (${profile.max_budget_usd_per_run}) and latency ({profile.max_latency_ms} ms) limits; lowest-cost eligible candidate ({cheapest_opt}, {cheapest_steps} steps) has illustrative estimate ${min_cost} and {min_latency} ms"
+            f"No eligible architecture meets budget (${profile.max_budget_usd_per_run}) and latency ({profile.max_latency_ms} ms) limits; lowest-cost eligible candidate ({cheapest_opt}, {cheapest_steps} steps) has illustrative estimate ${min_cost} and {cheapest_latency_ms} ms"
         ],
         trade_offs=[
             "Revisit the budget ceiling, latency SLA, or workflow requirements before deploying"
