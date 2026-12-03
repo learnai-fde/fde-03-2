@@ -78,8 +78,8 @@ def test_downgrades_when_preferred_exceeds_latency_or_budget() -> None:
     assert decision.estimated_latency_ms <= profile.max_latency_ms
 
 
-def test_external_side_effects_require_bounded_state_space_and_approval_when_irreversible() -> None:
-    missing_state_space = WorkflowProfile(
+def test_external_side_effects_with_unbounded_state_space_returns_infeasible() -> None:
+    profile = WorkflowProfile(
         workflow_name="unbounded_side_effect",
         steps_known_in_advance=True,
         has_fixed_categories=False,
@@ -89,41 +89,64 @@ def test_external_side_effects_require_bounded_state_space_and_approval_when_irr
         max_budget_usd_per_run=1.0,
         max_latency_ms=10000.0,
     )
-    unbounded_decision = recommend_architecture(missing_state_space)
-    assert unbounded_decision.recommended == "infeasible"
-    assert unbounded_decision.feasible is False
+    decision = recommend_architecture(profile)
+    assert decision.recommended == "infeasible"
+    assert decision.feasible is False
 
-    valid_bounded_side_effect = WorkflowProfile(
-        workflow_name="approved_carrier_dispatch",
+
+def test_external_side_effects_never_selects_open_ended_agent() -> None:
+    profile = WorkflowProfile(
+        workflow_name="exploratory_side_effect",
+        steps_known_in_advance=False,
+        has_fixed_categories=False,
+        requires_dynamic_exploration=True,
+        has_bounded_state_space=True,
+        has_external_side_effects=True,
+        reversible_side_effects=True,
+        max_budget_usd_per_run=5.0,
+        max_latency_ms=20000.0,
+    )
+    decision = recommend_architecture(profile)
+    assert decision.recommended != "open_ended_agent"
+    assert decision.recommended == "bounded_graph"
+    assert decision.feasible is True
+
+
+def test_irreversible_side_effects_without_approval_returns_infeasible() -> None:
+    profile = WorkflowProfile(
+        workflow_name="wire_transfer_release",
         steps_known_in_advance=False,
         has_fixed_categories=False,
         requires_dynamic_exploration=True,
         has_bounded_state_space=True,
         has_external_side_effects=True,
         reversible_side_effects=False,
-        has_approval_checkpoint=True,
+        has_approval_checkpoint=False,
         max_budget_usd_per_run=1.0,
         max_latency_ms=10000.0,
     )
-    approved_decision = recommend_architecture(valid_bounded_side_effect)
-    assert approved_decision.recommended == "bounded_graph"
-    assert approved_decision.feasible is True
+    decision = recommend_architecture(profile)
+    assert decision.recommended == "infeasible"
+    assert decision.feasible is False
 
 
-def test_returns_infeasible_with_lowest_cost_candidate_details() -> None:
-    tiny_budget = WorkflowProfile(
-        workflow_name="impossible_budget",
+def test_infeasible_reports_lowest_cost_eligible_candidate() -> None:
+    # Pipeline (1 step) costs 0.0005; classifier (1 step) costs 0.002; open-ended agent (6 steps) costs 0.27.
+    # Setting budget at 0.001 makes deterministic_pipeline the lowest-cost eligible candidate.
+    profile = WorkflowProfile(
+        workflow_name="tight_budget_multi_path",
         steps_known_in_advance=True,
-        has_fixed_categories=False,
+        has_fixed_categories=True,
         requires_dynamic_exploration=False,
+        has_bounded_state_space=False,
         max_budget_usd_per_run=0.0001,
-        max_latency_ms=1000.0,
+        max_latency_ms=10000.0,
     )
-    b_decision = recommend_architecture(tiny_budget)
-    assert b_decision.recommended == "infeasible"
-    assert b_decision.feasible is False
-    assert b_decision.estimated_cost_usd == 0.0005
-    assert "deterministic_pipeline" in b_decision.reasons[0]
+    decision = recommend_architecture(profile)
+    assert decision.recommended == "infeasible"
+    assert decision.feasible is False
+    assert decision.estimated_cost_usd == 0.0005
+    assert "deterministic_pipeline" in decision.reasons[0]
 
 
 def test_strict_step_and_multiplier_validation_and_decision_model() -> None:
