@@ -35,6 +35,7 @@ _OPTION_BASE_LATENCY_MS: dict[CandidateOption, float] = {
 }
 
 _MAX_REASONABLE_MULTIPLIER = 100.0
+_MAX_EXPECTED_STEPS = 1000
 
 
 def _validate_positive_int_steps(expected_steps: int) -> int:
@@ -42,16 +43,24 @@ def _validate_positive_int_steps(expected_steps: int) -> int:
         raise ValueError("expected_steps must be a positive integer (not bool or float)")
     if expected_steps < 1:
         raise ValueError("expected_steps must be at least 1")
+    if expected_steps > _MAX_EXPECTED_STEPS:
+        raise ValueError(f"expected_steps must not exceed {_MAX_EXPECTED_STEPS}")
     return expected_steps
 
 
 def _validate_multiplier(multiplier: float, name: str) -> float:
-    _require_finite_non_negative(multiplier, name)
-    if multiplier <= 0.0:
+    if isinstance(multiplier, bool) or not isinstance(multiplier, (int, float)):
+        raise ValueError(f"{name} must be a finite positive number (not bool)")
+    try:
+        numeric_multiplier = float(multiplier)
+    except (OverflowError, TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must be a finite positive number") from exc
+    _require_finite_non_negative(numeric_multiplier, name)
+    if numeric_multiplier <= 0.0:
         raise ValueError(f"{name} must be greater than 0")
-    if multiplier > _MAX_REASONABLE_MULTIPLIER:
+    if numeric_multiplier > _MAX_REASONABLE_MULTIPLIER:
         raise ValueError(f"{name} exceeds maximum allowed value ({_MAX_REASONABLE_MULTIPLIER})")
-    return multiplier
+    return numeric_multiplier
 
 
 def estimate_run_cost_usd(
@@ -71,7 +80,10 @@ def estimate_run_cost_usd(
     else:
         cost = base * steps
 
-    total = cost * mult
+    try:
+        total = cost * mult
+    except OverflowError as exc:
+        raise ValueError("Estimated cost overflowed") from exc
     if not math.isfinite(total):
         raise ValueError("Estimated cost overflowed")
     return round(total, 8)
@@ -94,7 +106,10 @@ def estimate_run_latency_ms(
     else:
         latency = base + (750.0 * (steps - 1))
 
-    total = latency * mult
+    try:
+        total = latency * mult
+    except OverflowError as exc:
+        raise ValueError("Estimated latency overflowed") from exc
     if not math.isfinite(total):
         raise ValueError("Estimated latency overflowed")
     return round(total, 4)
@@ -116,7 +131,11 @@ def recommend_architecture(profile: WorkflowProfile) -> ArchitectureDecision:
     reasons: list[str] = []
     trade_offs: list[str] = []
 
-    if profile.has_external_side_effects and not profile.reversible_side_effects and not profile.has_approval_checkpoint:
+    if (
+        profile.has_external_side_effects
+        and not profile.reversible_side_effects
+        and not profile.has_approval_checkpoint
+    ):
         return ArchitectureDecision(
             workflow_name=profile.workflow_name,
             recommended="infeasible",
@@ -154,23 +173,28 @@ def recommend_architecture(profile: WorkflowProfile) -> ArchitectureDecision:
         trade_offs.append("Requires explicit approval or verification nodes in the graph")
 
     if profile.has_external_side_effects and not profile.reversible_side_effects:
-        reasons.append("Irreversible side effects are guarded by an explicit approval checkpoint")
+        reasons.append("Irreversible side effects are guarded by a declared approval checkpoint")
         trade_offs.append("Human approval step adds latency before external side effects complete")
 
     multiplier = 1.25 if profile.has_external_side_effects else 1.0
     fallback_order: list[tuple[CandidateOption, int]] = [
-        (preferred, 4 if preferred == "bounded_graph" else (6 if preferred == "open_ended_agent" else 1)),
+        (
+            preferred,
+            4 if preferred == "bounded_graph" else (6 if preferred == "open_ended_agent" else 1),
+        ),
         ("bounded_graph", 2),
         ("classifier_plus_template", 1),
         ("deterministic_pipeline", 1),
     ]
 
-    seen_options: set[CandidateOption] = set()
+    # Deduplicate by (option, steps) so distinct step configurations remain available.
+    seen_candidates: set[tuple[CandidateOption, int]] = set()
     ordered_candidates: list[tuple[CandidateOption, int]] = []
     for opt, steps in fallback_order:
-        if opt not in seen_options:
-            seen_options.add(opt)
-            ordered_candidates.append((opt, steps))
+        candidate = (opt, steps)
+        if candidate not in seen_candidates:
+            seen_candidates.add(candidate)
+            ordered_candidates.append(candidate)
 
     for index, (candidate_opt, steps) in enumerate(ordered_candidates):
         est_cost = estimate_run_cost_usd(
