@@ -277,9 +277,21 @@ def recommend_architecture(profile: WorkflowProfile) -> ArchitectureDecision:
                 trade_offs=trade_offs,
             )
 
-    cheapest_opt, cheapest_steps, min_cost, min_latency = min(
-        evaluated,
-        key=lambda item: (item[2], item[3]),
+    cheapest_opt, cheapest_steps, min_latency = min(
+        ((opt, steps, lat) for opt, steps, _, lat in evaluated),
+        key=lambda item: (
+            estimate_run_cost_usd(
+                item[0],
+                expected_steps=item[1],
+                side_effect_guard_multiplier=multiplier,
+            ),
+            item[2],
+        ),
+    )
+    min_cost = estimate_run_cost_usd(
+        cheapest_opt,
+        expected_steps=cheapest_steps,
+        side_effect_guard_multiplier=multiplier,
     )
     return ArchitectureDecision(
         workflow_name=profile.workflow_name,
