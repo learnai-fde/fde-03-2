@@ -129,7 +129,7 @@ def _fits_constraints(
 
 
 def recommend_architecture(profile: WorkflowProfile) -> ArchitectureDecision:
-    """Select a workflow architecture respecting budget, latency, and side-effect rules."""
+    """Select a workflow architecture respecting capability, budget, latency, and side-effect rules."""
     reasons: list[str] = []
     trade_offs: list[str] = []
 
@@ -152,6 +152,39 @@ def recommend_architecture(profile: WorkflowProfile) -> ArchitectureDecision:
             ],
         )
 
+    # Determine functional eligibility before comparing cost or latency.
+    # A cheaper architecture is not a valid fallback if it cannot perform the task.
+    eligible_options: list[CandidateOption] = []
+
+    if profile.steps_known_in_advance and not profile.requires_dynamic_exploration:
+        eligible_options.append("deterministic_pipeline")
+    if profile.has_fixed_categories and not profile.requires_dynamic_exploration:
+        eligible_options.append("classifier_plus_template")
+    if profile.has_bounded_state_space:
+        eligible_options.append("bounded_graph")
+    if profile.requires_dynamic_exploration and not profile.has_external_side_effects:
+        eligible_options.append("open_ended_agent")
+
+    if profile.has_external_side_effects:
+        eligible_options = [
+            option for option in eligible_options if option != "open_ended_agent"
+        ]
+
+    if not eligible_options:
+        return ArchitectureDecision(
+            workflow_name=profile.workflow_name,
+            recommended="infeasible",
+            feasible=False,
+            estimated_cost_usd=0.0,
+            estimated_latency_ms=0.0,
+            reasons=[
+                "No architecture is eligible for the declared workflow capabilities"
+            ],
+            trade_offs=[
+                "Revisit the workflow requirements or declare a supported execution pattern"
+            ],
+        )
+
     if profile.steps_known_in_advance and not profile.requires_dynamic_exploration:
         preferred: CandidateOption = "deterministic_pipeline"
         reasons.append("Steps are known in advance without dynamic exploration")
@@ -160,36 +193,41 @@ def recommend_architecture(profile: WorkflowProfile) -> ArchitectureDecision:
         preferred = "classifier_plus_template"
         reasons.append("Inputs map to fixed categories with deterministic response templates")
         trade_offs.append("Limited to predefined output patterns and categories")
-    elif not profile.requires_dynamic_exploration or profile.max_budget_usd_per_run < 0.03:
+    elif profile.has_bounded_state_space:
         preferred = "bounded_graph"
-        reasons.append("Bounded transitions keep step count, latency, and cost predictable")
-        trade_offs.append("Requires explicit state transitions and max-step caps up front")
+        reasons.append("The workflow has a bounded state space with explicit transitions and checkpoints")
+        trade_offs.append("Requires the state space and maximum transitions to be defined up front")
     else:
         preferred = "open_ended_agent"
-        reasons.append("Task requires dynamic exploration and fits initial budget and latency expectations")
+        reasons.append("The workflow requires dynamic exploration and has no declared bounded state space")
         trade_offs.append("Higher token variance, harder debugging, and requires strict tool guardrails")
 
-    if profile.has_external_side_effects and preferred == "open_ended_agent":
-        preferred = "bounded_graph"
-        reasons.append("External side effects favor bounded steps and explicit checkpoints over an open loop")
-        trade_offs.append("Requires explicit approval or verification nodes in the graph")
+    if profile.has_external_side_effects and preferred != "bounded_graph":
+        if "bounded_graph" in eligible_options:
+            preferred = "bounded_graph"
+            reasons.append("External side effects favor bounded steps and explicit checkpoints")
+            trade_offs.append("Requires explicit approval or verification nodes in the graph")
 
     if profile.has_external_side_effects and not profile.reversible_side_effects:
         reasons.append("Irreversible side effects are guarded by a declared approval checkpoint")
         trade_offs.append("Human approval step adds latency before external side effects complete")
 
     multiplier = _ILLUSTRATIVE_SIDE_EFFECT_MULTIPLIER if profile.has_external_side_effects else 1.0
-    fallback_order: list[tuple[CandidateOption, int]] = [
-        (
-            preferred,
-            4 if preferred == "bounded_graph" else (6 if preferred == "open_ended_agent" else 1),
-        ),
-        ("bounded_graph", 2),
-        ("classifier_plus_template", 1),
-        ("deterministic_pipeline", 1),
-    ]
 
-    # Deduplicate by (option, steps) so distinct step configurations remain available.
+    preferred_steps = (
+        4 if preferred == "bounded_graph" else (6 if preferred == "open_ended_agent" else 1)
+    )
+    fallback_order: list[tuple[CandidateOption, int]] = [(preferred, preferred_steps)]
+    if "bounded_graph" in eligible_options:
+        fallback_order.append(("bounded_graph", 2))
+    if "classifier_plus_template" in eligible_options:
+        fallback_order.append(("classifier_plus_template", 1))
+    if "deterministic_pipeline" in eligible_options:
+        fallback_order.append(("deterministic_pipeline", 1))
+    if "open_ended_agent" in eligible_options:
+        fallback_order.append(("open_ended_agent", 6))
+
+    # Deduplicate by (option, steps), retaining distinct eligible configurations.
     seen_candidates: set[tuple[CandidateOption, int]] = set()
     ordered_candidates: list[tuple[CandidateOption, int]] = []
     for opt, steps in fallback_order:
@@ -227,14 +265,16 @@ def recommend_architecture(profile: WorkflowProfile) -> ArchitectureDecision:
                 trade_offs=trade_offs,
             )
 
+    min_option = ordered_candidates[-1][0]
+    min_steps = ordered_candidates[-1][1]
     min_cost = estimate_run_cost_usd(
-        "deterministic_pipeline",
-        expected_steps=1,
+        min_option,
+        expected_steps=min_steps,
         side_effect_guard_multiplier=multiplier,
     )
     min_latency = estimate_run_latency_ms(
-        "deterministic_pipeline",
-        expected_steps=1,
+        min_option,
+        expected_steps=min_steps,
         side_effect_guard_multiplier=multiplier,
     )
     return ArchitectureDecision(
@@ -244,7 +284,7 @@ def recommend_architecture(profile: WorkflowProfile) -> ArchitectureDecision:
         estimated_cost_usd=min_cost,
         estimated_latency_ms=min_latency,
         reasons=[
-            f"No architecture meets budget (${profile.max_budget_usd_per_run}) and latency ({profile.max_latency_ms} ms) limits; minimum illustrative estimate is ${min_cost} and {min_latency} ms"
+            f"No eligible architecture meets budget (${profile.max_budget_usd_per_run}) and latency ({profile.max_latency_ms} ms) limits; lowest-cost eligible estimate ({min_option}) is ${min_cost} and {min_latency} ms"
         ],
         trade_offs=[
             "Revisit the budget ceiling, latency SLA, or workflow requirements before deploying"
